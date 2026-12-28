@@ -4,28 +4,26 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.content.pm.ResolveInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.Editable
-import android.text.TextWatcher
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ImageSpan
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -34,13 +32,8 @@ import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.animation.OvershootInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.BaseAdapter
-import android.widget.EditText
-import android.widget.ImageView
-import android.widget.ListView
 import android.widget.Spinner
 import android.widget.Button
 import android.widget.CheckBox
@@ -78,18 +71,7 @@ class MainActivity : Activity() {
     private var shownItems: List<String> = emptyList()
     private var selDev: CastDev? = null
     private var devUpdating = false
-    private lateinit var appRow: LinearLayout
-    private lateinit var appLabel: TextView
-    private lateinit var appBox: LinearLayout
-    private lateinit var appSpinner: Spinner
     private val prefs by lazy { getSharedPreferences("bonnenuit", MODE_PRIVATE) }
-    private var chosenPkg = ""
-    private var shownPkgs: List<String> = emptyList()
-    private var spinnerUpdating = false
-    private var launching = false
-    private var overlay: FrameLayout? = null
-    private var stepOverlay: Runnable? = null
-    private var stepLaunch: Runnable? = null
     private lateinit var blink: ObjectAnimator
     private var touching = false
     private var orientationListener: OrientationEventListener? = null
@@ -144,7 +126,7 @@ class MainActivity : Activity() {
         }
 
         moonTv = label("🌙", 40f, Color.WHITE).apply { gravity = Gravity.CENTER }
-        titleTv = label("BONNE NUIT", 20f, Color.WHITE, true).apply {
+        titleTv = label("BONNE NUIT CAST", 20f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             letterSpacing = 0.08f
         }
@@ -238,46 +220,6 @@ class MainActivity : Activity() {
             refreshDevSpinner()
         }
 
-        // Menu « Ouvrir après Démarrer » (juste au-dessus de la case de pause)
-        appLabel = label("Ouvrir après Démarrer", 13f, muted)
-        appSpinner = Spinner(this).apply {
-            setPopupBackgroundDrawable(rounded(0xFF17283A.toInt(), 10))
-            background?.setColorFilter(muted, PorterDuff.Mode.SRC_ATOP)
-        }
-        appBox = LinearLayout(this).apply {
-            background = rounded(0xFF17283A.toInt(), 10)
-            setPadding(dp(8), 0, dp(4), 0)
-            gravity = Gravity.CENTER_VERTICAL
-            addView(appSpinner, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        }
-        appRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(appLabel)
-            addView(appBox, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(4) })
-        }
-        chosenPkg = prefs.getString("chosenApp", "") ?: ""
-        refreshAppSpinner()
-        appSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                if (spinnerUpdating) return
-                when (pos) {
-                    0 -> saveChosen("")
-                    1 -> openBrowse()
-                    else -> shownPkgs.getOrNull(pos - 2)?.let { pkg ->
-                        // Déjà en haut et déjà choisie : rien à changer
-                        if (pos == 2 && pkg == chosenPkg) return
-                        // L'appli choisie remonte en haut de la liste (la plus récente d'abord)
-                        addRecent(pkg)
-                        saveChosen(pkg)
-                        appSpinner.post { refreshAppSpinner() }
-                    }
-                }
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
-
         // Au (re)démarrage, on reprend la dernière durée réglée (sauf si un compte à rebours est en cours)
         if (SleepTimerService.instance == null) {
             val last = getSharedPreferences("bonnenuit", MODE_PRIVATE).getInt("lastMinutes", 25)
@@ -329,7 +271,7 @@ class MainActivity : Activity() {
      */
     private fun assemble() {
         val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        listOf(moonTv, titleTv, timerTv, stateTv, card, devRow, startBtn, stopBtn, appRow, pauseCb)
+        listOf(moonTv, titleTv, timerTv, stateTv, card, devRow, startBtn, stopBtn, pauseCb)
             .forEach { (it.parent as? ViewGroup)?.removeView(it) }
 
         // Même colonne en portrait et en paysage ; en paysage tout est un peu plus compact
@@ -343,11 +285,6 @@ class MainActivity : Activity() {
             height = dp(if (land) 34 else 44)
             topMargin = dp(if (land) 0 else 4)
         }
-        appLabel.visibility = if (land) View.GONE else View.VISIBLE
-        (appBox.layoutParams as LinearLayout.LayoutParams).apply {
-            height = dp(if (land) 34 else 44)
-            topMargin = dp(if (land) 0 else 4)
-        }
         val cbH = dp(if (land) 32 else 48)
         pauseCb.minHeight = cbH
         pauseCb.minimumHeight = cbH
@@ -356,6 +293,15 @@ class MainActivity : Activity() {
         listOf(startBtn, stopBtn).forEach { it.minHeight = btnH; it.minimumHeight = btnH }
         val cp = dp(if (land) 8 else 14)
         card.setPadding(dp(14), cp, dp(14), cp)
+
+        // Lune + télécommande
+        val remote = getDrawable(R.drawable.remote)!!
+        val rh = dp(if (land) 22 else 56)
+        remote.setBounds(0, 0, rh * remote.intrinsicWidth / remote.intrinsicHeight, rh)
+        moonTv.text = SpannableString("🌙  x").apply {
+            setSpan(ImageSpan(remote, ImageSpan.ALIGN_BOTTOM), length - 1, length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
 
         // Paysage : on enlève les marges internes de police (c'est ce qui créait le grand vide
         // entre la lune et le compte à rebours)
@@ -398,7 +344,6 @@ class MainActivity : Activity() {
             col.addTo(devRow, 6)
             col.addTo(startBtn, 8)
             col.addTo(stopBtn, 6)
-            col.addTo(appRow, 6)
             col.addTo(pauseCb, 2)
         } else {
             col.addTo(moonTv)
@@ -409,7 +354,6 @@ class MainActivity : Activity() {
             col.addTo(devRow, 16)
             col.addTo(startBtn, 12)
             col.addTo(stopBtn, 10)
-            col.addTo(appRow, 16)
             col.addTo(pauseCb, 8)
         }
         scroll.locked = false
@@ -493,7 +437,6 @@ class MainActivity : Activity() {
         startForegroundService(
             Intent(this, SleepTimerService::class.java).setAction(SleepTimerService.ACTION_START)
         )
-        launchChosenApp()
     }
 
     // ───────────── Choix de la Chromecast ─────────────
@@ -547,241 +490,6 @@ class MainActivity : Activity() {
         val idx = list.indexOfFirst { it.id == selDev?.id }
         devSpinner.setSelection(if (idx >= 0) idx else 0, false)
         devUpdating = false
-    }
-
-    // ───────────── Choix de l'appli à lancer après Démarrer ─────────────
-
-    private fun loadRecents(): List<String> =
-        (prefs.getString("recentApps", "") ?: "").split(",").filter { it.isNotBlank() }
-
-    private fun appLabelOf(pkg: String): String = try {
-        packageManager.getApplicationInfo(pkg, 0).loadLabel(packageManager).toString()
-    } catch (_: Exception) { pkg }
-
-    private fun saveChosen(pkg: String) {
-        chosenPkg = pkg
-        prefs.edit().putString("chosenApp", pkg).apply()
-    }
-
-    private fun addRecent(pkg: String) {
-        val l = (listOf(pkg) + loadRecents().filter { it != pkg }).take(5)
-        prefs.edit().putString("recentApps", l.joinToString(",")).apply()
-    }
-
-    /** Menu : une icône à gauche de chaque ligne (celle de l'appli, pour les applis). */
-    private fun spinnerAdapter(items: List<String>, icons: List<Drawable?>) =
-        object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
-            private fun row(p: Int, dropdown: Boolean): View {
-                val size = dp(if (dropdown) 32 else 26)
-                val r = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    if (dropdown) {
-                        setBackgroundColor(0xFF17283A.toInt())
-                        setPadding(dp(16), dp(10), dp(16), dp(10))
-                    } else {
-                        setPadding(dp(4), 0, 0, 0)
-                    }
-                }
-                r.addView(ImageView(context).apply { setImageDrawable(icons[p]) },
-                    LinearLayout.LayoutParams(size, size).apply { marginEnd = dp(12) })
-                r.addView(TextView(context).apply {
-                    text = items[p]
-                    textSize = if (dropdown) 15f else 14f
-                    maxLines = 1
-                    setTextColor(if (dropdown && p == 1) 0xFF59C9EE.toInt() else Color.WHITE)
-                })
-                return r
-            }
-            override fun getView(p: Int, v: View?, parent: ViewGroup): View = row(p, false)
-            override fun getDropDownView(p: Int, v: View?, parent: ViewGroup): View = row(p, true)
-        }
-
-    private fun menuIcon(res: Int, color: Int): Drawable? =
-        getDrawable(res)?.mutate()?.apply { setColorFilter(color, PorterDuff.Mode.SRC_ATOP) }
-
-    /** Reconstruit la liste : Aucune, Parcourir…, puis les 5 dernières applis choisies. */
-    private fun refreshAppSpinner() {
-        val pm = packageManager
-        shownPkgs = loadRecents().filter { pm.getLaunchIntentForPackage(it) != null }
-        val items = listOf("Aucune", "Parcourir…") + shownPkgs.map { appLabelOf(it) }
-        spinnerUpdating = true
-        val icons = listOf(
-            menuIcon(android.R.drawable.ic_menu_close_clear_cancel, 0xFFA9BACB.toInt()),
-            menuIcon(android.R.drawable.ic_menu_search, 0xFF59C9EE.toInt())
-        ) + shownPkgs.map { try { pm.getApplicationIcon(it) } catch (_: Exception) { null } }
-        appSpinner.adapter = spinnerAdapter(items, icons)
-        val idx = shownPkgs.indexOf(chosenPkg)
-        appSpinner.setSelection(if (idx >= 0) idx + 2 else 0, false)
-        if (idx < 0 && chosenPkg.isNotEmpty()) saveChosen("")
-        spinnerUpdating = false
-    }
-
-    private class AppEntry(val label: String, val pkg: String, val info: ResolveInfo)
-
-    /** « Parcourir… » : liste de toutes les applis du téléphone, avec recherche. */
-    private fun openBrowse() {
-        val pm = packageManager
-        val entries = pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
-        )
-            .filter { it.activityInfo.packageName != packageName }
-            .distinctBy { it.activityInfo.packageName }
-            .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName, it) }
-            .sortedBy { it.label.lowercase() }
-        var shown = entries
-
-        val list = ListView(this)
-        val adapter = object : BaseAdapter() {
-            override fun getCount() = shown.size
-            override fun getItem(i: Int) = shown[i]
-            override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, parent: ViewGroup): View {
-                val row = (v as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    addView(ImageView(context), LinearLayout.LayoutParams(dp(40), dp(40)))
-                    addView(TextView(context).apply {
-                        textSize = 15f; setTextColor(Color.WHITE); maxLines = 1
-                    }, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { marginStart = dp(14) })
-                }
-                val e = shown[i]
-                (row.getChildAt(0) as ImageView).setImageDrawable(e.info.loadIcon(pm))
-                (row.getChildAt(1) as TextView).text = e.label
-                return row
-            }
-        }
-        list.adapter = adapter
-
-        val search = EditText(this).apply {
-            hint = "Rechercher une appli"
-            setHintTextColor(0xFFA9BACB.toInt())
-            setTextColor(Color.WHITE)
-            isSingleLine = true
-            addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(e: Editable?) {
-                    val q = e?.toString()?.trim().orEmpty()
-                    shown = if (q.isEmpty()) entries else entries.filter { it.label.contains(q, true) }
-                    adapter.notifyDataSetChanged()
-                }
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            })
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), 0)
-            addView(search)
-            val h = minOf(dp(380), (resources.displayMetrics.heightPixels * 0.55).toInt())
-            addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h))
-        }
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Choisir une appli")
-            .setView(box)
-            .setNegativeButton("Annuler", null)
-            .create()
-        list.setOnItemClickListener { _, _, pos, _ ->
-            val pkg = shown[pos].pkg
-            addRecent(pkg)
-            saveChosen(pkg)
-            dialog.dismiss()
-        }
-        // Dans tous les cas (choix ou annulation), le menu reprend l'état réel
-        dialog.setOnDismissListener { refreshAppSpinner() }
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        dialog.show()
-    }
-
-    // ───────────── Animation de passage vers l'appli choisie ─────────────
-
-    /**
-     * Après Démarrer : le bouton s'enfonce, l'écran s'estompe, l'icône de l'appli apparaît,
-     * puis l'appli s'ouvre en glissant depuis le bas. Le compte à rebours continue (bulle).
-     */
-    private fun launchChosenApp() {
-        if (chosenPkg.isEmpty() || launching) return
-        val pm = packageManager
-        val li = pm.getLaunchIntentForPackage(chosenPkg)
-        if (li == null) {
-            Toast.makeText(this, "Appli introuvable, choisis-en une autre.", Toast.LENGTH_LONG).show()
-            return
-        }
-        launching = true
-        // La bulle flottante apparaît dès le début de l'animation (et plus seulement après)
-        SleepTimerService.appInForeground = false
-        SleepTimerService.instance?.refreshBubbleVisibility()
-        val name = appLabelOf(chosenPkg)
-        val icon = try { pm.getApplicationIcon(chosenPkg) } catch (_: Exception) { null }
-
-        // 1) appui : bouton enfoncé, lune qui s'agrandit
-        startBtn.animate().scaleX(0.94f).scaleY(0.94f).setDuration(300).start()
-        moonTv.animate().scaleX(1.18f).scaleY(1.18f).rotation(-8f).setDuration(700).start()
-
-        // 2) l'écran s'estompe, l'icône apparaît avec un léger rebond
-        stepOverlay = Runnable {
-            scroll.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(1000).start()
-            val ov = FrameLayout(this).apply {
-                setBackgroundColor(0xFF0A1018.toInt())
-                alpha = 0f
-                isClickable = true
-            }
-            val center = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-            }
-            val iv = ImageView(this).apply {
-                setImageDrawable(icon)
-                scaleX = 0.4f; scaleY = 0.4f; alpha = 0f
-            }
-            center.addView(iv, LinearLayout.LayoutParams(dp(76), dp(76)))
-            val tv = label("Ouverture de $name…", 14f, 0xFFA9BACB.toInt()).apply {
-                gravity = Gravity.CENTER
-                alpha = 0f
-                translationY = dp(6).toFloat()
-            }
-            center.addView(tv, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) })
-            ov.addView(center, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addContentView(ov, ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            overlay = ov
-            ov.animate().alpha(1f).setDuration(800).start()
-            iv.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(200).setDuration(1200)
-                .setInterpolator(OvershootInterpolator()).start()
-            tv.animate().alpha(1f).translationY(0f).setStartDelay(900).setDuration(900).start()
-        }
-        handler.postDelayed(stepOverlay!!, 700)
-
-        // 3) ouverture de l'appli : elle glisse depuis le bas
-        stepLaunch = Runnable {
-            startActivity(li)
-            if (Build.VERSION.SDK_INT >= 34) {
-                overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.slide_up_in, 0)
-            } else {
-                @Suppress("DEPRECATION")
-                overridePendingTransition(R.anim.slide_up_in, 0)
-            }
-        }
-        handler.postDelayed(stepLaunch!!, 3000)
-    }
-
-    /** Remet l'écran dans son état normal (retour dans Bonne Nuit). */
-    private fun resetTransition() {
-        stepOverlay?.let { handler.removeCallbacks(it) }
-        stepLaunch?.let { handler.removeCallbacks(it) }
-        stepOverlay = null; stepLaunch = null
-        overlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        overlay = null
-        scroll.animate().cancel()
-        scroll.alpha = 1f; scroll.scaleX = 1f; scroll.scaleY = 1f
-        startBtn.animate().cancel(); startBtn.scaleX = 1f; startBtn.scaleY = 1f
-        moonTv.animate().cancel(); moonTv.scaleX = 1f; moonTv.scaleY = 1f; moonTv.rotation = 0f
-        launching = false
     }
 
     private fun fmt(s: Double): String {
@@ -865,7 +573,6 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        resetTransition()
         discovery.start()
         SleepTimerService.appInForeground = true          // la bulle disparaît dans l'appli
         SleepTimerService.instance?.refreshBubbleVisibility()
