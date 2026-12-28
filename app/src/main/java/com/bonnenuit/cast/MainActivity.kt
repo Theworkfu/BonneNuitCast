@@ -190,8 +190,12 @@ class MainActivity : Activity() {
             text = "Arrêter la diffusion à la fin"
             textSize = 14f
             setTextColor(0xFFD9E4EE.toInt())
+            SleepTimerService.stopCast = prefs.getBoolean("stopCast", true)
             isChecked = SleepTimerService.stopCast
-            setOnCheckedChangeListener { _, c -> SleepTimerService.stopCast = c }
+            setOnCheckedChangeListener { _, c ->
+                SleepTimerService.stopCast = c
+                prefs.edit().putBoolean("stopCast", c).apply()
+            }
         }
 
         // Menu « Chromecast » : les appareils Cast trouvés sur le Wi-Fi
@@ -465,7 +469,7 @@ class MainActivity : Activity() {
         SleepTimerService.deviceHost = dev.host
         SleepTimerService.devicePort = dev.port
         SleepTimerService.deviceName = dev.name
-        SleepTimerService.deviceId = dev.id
+        SleepTimerService.castId = dev.id
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(
                 this,

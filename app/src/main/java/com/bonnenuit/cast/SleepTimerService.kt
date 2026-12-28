@@ -15,8 +15,10 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
+import android.net.wifi.WifiManager
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.text.Spannable
 import android.text.SpannableString
@@ -61,7 +63,7 @@ class SleepTimerService : Service() {
         @Volatile var deviceHost = ""            // Chromecast choisie
         @Volatile var devicePort = 8009
         @Volatile var deviceName = ""
-        @Volatile var deviceId = ""
+        @Volatile var castId = ""
         @Volatile var volumePct = -1             // volume actuel de la Chromecast (%), -1 = inconnu
         @Volatile var linkOk = false             // connecté à la Chromecast
         @Volatile var linkFailures = 0
@@ -100,6 +102,8 @@ class SleepTimerService : Service() {
     private var originalVolume = -1               // volume (%) à rendre après l'arrêt de la diffusion
     private var link: CastLink? = null
     private var disc: CastDiscovery? = null
+    private var wakeLock: PowerManager.WakeLock? = null    // le décompte continue écran éteint
+    private var wifiLock: WifiManager.WifiLock? = null
 
     // Glissement de la bulle
     private var downX = 0f
@@ -140,6 +144,7 @@ class SleepTimerService : Service() {
         try { if (attached) wm.removeView(root) } catch (_: Exception) {}
         disc?.stop()
         link?.close()
+        releaseLocks()
         instance = null
         super.onDestroy()
     }
@@ -184,11 +189,36 @@ class SleepTimerService : Service() {
         lastSetAt = 0L
         lastTick = SystemClock.elapsedRealtime()
         running = true
+        acquireLocks()
     }
 
     fun stopCountdown() {
         running = false
         lastSetVolume = -1
+        releaseLocks()
+    }
+
+    /** Empêche le processeur et le Wi-Fi de s'endormir pendant le compte à rebours. */
+    private fun acquireLocks() {
+        if (wakeLock == null) {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bonnenuitcast:minuterie")
+                .apply { setReferenceCounted(false) }
+        }
+        if (wifiLock == null) {
+            val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val lock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "bonnenuitcast:wifi")
+            lock.setReferenceCounted(false)
+            wifiLock = lock
+        }
+        wakeLock?.acquire()
+        wifiLock?.acquire()
+    }
+
+    private fun releaseLocks() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wifiLock?.let { if (it.isHeld) it.release() }
     }
 
     /** Appelé quand la durée est modifiée pendant le compte à rebours. */
@@ -264,9 +294,9 @@ class SleepTimerService : Service() {
             disc?.stop(); disc = null
             return
         }
-        if (l.failures >= 3 && disc == null && deviceId.isNotEmpty()) {
+        if (l.failures >= 3 && disc == null && castId.isNotEmpty()) {
             disc = CastDiscovery(this) { list ->
-                list.firstOrNull { it.id == deviceId }?.let { if (it.host != l.host) l.host = it.host }
+                list.firstOrNull { it.id == castId }?.let { if (it.host != l.host) l.host = it.host }
             }.also { it.start() }
         }
     }
