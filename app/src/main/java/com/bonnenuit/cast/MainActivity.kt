@@ -125,7 +125,7 @@ class MainActivity : Activity() {
             overScrollMode = View.OVER_SCROLL_NEVER
         }
 
-        moonTv = label("🌙", 40f, Color.WHITE).apply { gravity = Gravity.CENTER }
+        moonTv = label("", 40f, Color.WHITE).apply { gravity = Gravity.CENTER }
         titleTv = label("BONNE NUIT CAST", 20f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             letterSpacing = 0.08f
@@ -161,7 +161,7 @@ class MainActivity : Activity() {
         startBtn = Button(this).apply {
             text = "DÉMARRER"
             setTextColor(Color.WHITE)
-            background = rounded(0xFF176B3A.toInt(), 12)
+            background = rounded(0xFFC62828.toInt(), 12)
         }
         stopBtn = Button(this).apply {
             text = "ARRÊTER"
@@ -298,7 +298,12 @@ class MainActivity : Activity() {
         val remote = getDrawable(R.drawable.remote)!!
         val rh = dp(if (land) 22 else 56)
         remote.setBounds(0, 0, rh * remote.intrinsicWidth / remote.intrinsicHeight, rh)
-        moonTv.text = SpannableString("🌙  x").apply {
+        val moon = getDrawable(R.drawable.moon_red)!!
+        val mh = dp(if (land) 20 else 48)
+        moon.setBounds(0, 0, mh * moon.intrinsicWidth / moon.intrinsicHeight, mh)
+        moonTv.text = SpannableString("m  x").apply {
+            setSpan(ImageSpan(moon, ImageSpan.ALIGN_BOTTOM), 0, 1,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             setSpan(ImageSpan(remote, ImageSpan.ALIGN_BOTTOM), length - 1, length,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
