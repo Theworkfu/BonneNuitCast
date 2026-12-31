@@ -77,11 +77,11 @@ class SleepTimerService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var root: FrameLayout
     private lateinit var bubble: TextView
-    private lateinit var subs: List<TextView>      // ordre : Quitter, Appli, +5min
+    private lateinit var subs: List<TextView>      // ordre : Quitter, Menu, +5
     private lateinit var lp: WindowManager.LayoutParams
 
     private var cS = 0                              // taille de la bulle (px)
-    private var eS = 0                              // taille des sous-boutons (px), identique
+    private var eS = 0                              // taille du plus grand sous-bouton, +5 (px)
     private var cx = 0                              // centre de la bulle (px écran)
     private var cy = 0
     private var expanded = false
@@ -105,6 +105,10 @@ class SleepTimerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null    // le décompte continue écran éteint
     private var wifiLock: WifiManager.WifiLock? = null
 
+    // Animation du +5
+    private var pending = 0                      // ajouts de 5 min pas encore "arrivés" dans la bulle
+    private val flyers = mutableListOf<View>()
+
     // Glissement de la bulle
     private var downX = 0f
     private var downY = 0f
@@ -125,8 +129,8 @@ class SleepTimerService : Service() {
         super.onCreate()
         instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        cS = dp(56f)   // même taille repliée ou dépliée
-        eS = dp(56f)
+        cS = dp(56f)   // bulle : même taille repliée ou dépliée
+        eS = dp(112f)  // dernier sous-bouton ; les autres grandissent entre cS et eS
         buildViews()
     }
 
@@ -411,8 +415,40 @@ class SleepTimerService : Service() {
     private fun addFive() {
         remaining += 300
         if (running) rebase()
-        toast("+5 minutes ajoutées")
-        updateTexts()
+        animateAddFive()
+    }
+
+    /** Un "+5" part du bouton et plonge dans la bulle principale, qui grossit un instant. */
+    private fun animateAddFive() {
+        val from = subs[2]
+        val flyer = TextView(this).apply {
+            text = "+5"
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 24f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = circle(0xFFA84B58.toInt(), 0xFFE89AA2.toInt())
+            translationX = from.translationX + (eS - cS) / 2f
+            translationY = from.translationY + (eS - cS) / 2f
+        }
+        root.addView(flyer, FrameLayout.LayoutParams(cS, cS))
+        flyers.add(flyer)
+        pending++                                // le chiffre change seulement à l'arrivée
+        flyer.animate()
+            .translationX(bubble.translationX)
+            .translationY(bubble.translationY)
+            .scaleX(0.5f).scaleY(0.5f)
+            .setDuration(600)
+            .start()
+        handler.postDelayed({
+            root.removeView(flyer)
+            flyers.remove(flyer)
+            pending--
+            updateTexts()
+            bubble.animate().scaleX(1.4f).scaleY(1.4f).setDuration(150).withEndAction {
+                bubble.animate().scaleX(1f).scaleY(1f).setDuration(200).start()
+            }.start()
+        }, 620)
     }
 
     // ---------------------------------------------------------------- Bulle flottante
@@ -434,37 +470,44 @@ class SleepTimerService : Service() {
         return Pair(dm.widthPixels, dm.heightPixels)
     }
 
-    private fun subButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+    private fun subButton(label: CharSequence, font: Float, onClick: () -> Unit) = TextView(this).apply {
         text = label
         gravity = Gravity.CENTER
         setTextColor(0xFFFFFFFF.toInt())
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, font)
         setTypeface(typeface, Typeface.BOLD)
         includeFontPadding = false
-        maxLines = 1
+        maxLines = 2
         setPadding(0, 0, 0, 0)
-        background = circle(0xFF1B3A55.toInt(), 0xFF8CCAFF.toInt())
+        background = circle(0xFF4A2530.toInt(), 0xFFE89AA2.toInt())
         visibility = View.GONE
         setOnClickListener { onClick() }
     }
+
+    /** Taille du sous-bouton i : progression régulière de la bulle (cS) jusqu'à eS. */
+    private fun subSize(i: Int) = cS + (eS - cS) * (i + 1) / 3
 
     private fun buildViews() {
         root = FrameLayout(this)
         root.setOnClickListener { if (expanded) toggleMenu() }   // clic à l'extérieur : referme
 
+        val plus = SpannableString("+5\nmin")
+        plus.setSpan(RelativeSizeSpan(0.6f), 2, plus.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         subs = listOf(
-            subButton("Quitter") { quit() },
-            subButton("Appli") { openApp() },
-            subButton("+5min") { addFive() }
+            subButton("Quitter", 16f) { quit() },
+            subButton("Menu", 21f) { openApp() },
+            subButton(plus, 40f) { addFive() }
         )
-        subs.forEach { root.addView(it, FrameLayout.LayoutParams(eS, eS)) }
+        subs.forEachIndexed { i, v ->
+            root.addView(v, FrameLayout.LayoutParams(subSize(i), subSize(i)))
+        }
 
         bubble = TextView(this).apply {
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
             setTypeface(typeface, Typeface.BOLD)
             includeFontPadding = false
-            background = circle(0xFF1B3A55.toInt(), 0xFF8CCAFF.toInt())   // comme les sous-boutons
+            background = circle(0xFF4A2530.toInt(), 0xFFE89AA2.toInt())   // comme les sous-boutons
             setOnTouchListener(bubbleTouch)
         }
         root.addView(bubble, FrameLayout.LayoutParams(cS, cS))
@@ -558,12 +601,11 @@ class SleepTimerService : Service() {
     /** Place la bulle et, si le menu est ouvert, les sous-boutons. */
     private fun applyLayout() {
         val (w, h) = screen()
-        val size = if (expanded) eS else cS
-        val half = size / 2
+        val half = cS / 2
         cx = cx.coerceIn(half, w - half)
         cy = cy.coerceIn(half, h - half)
 
-        (bubble.layoutParams as FrameLayout.LayoutParams).apply { width = size; height = size }
+        (bubble.layoutParams as FrameLayout.LayoutParams).apply { width = cS; height = cS }
         bubble.requestLayout()
         updateAlpha()
 
@@ -572,6 +614,7 @@ class SleepTimerService : Service() {
             lp.x = cx - half; lp.y = cy - half
             bubble.translationX = 0f; bubble.translationY = 0f
             subs.forEach { it.visibility = View.GONE }
+            flyers.forEach { it.visibility = View.GONE }
         } else {
             lp.width = WindowManager.LayoutParams.MATCH_PARENT
             lp.height = WindowManager.LayoutParams.MATCH_PARENT
@@ -585,12 +628,19 @@ class SleepTimerService : Service() {
 
     /**
      * Sous-boutons alignés en ligne droite, toujours dans le même ordre en partant
-     * de la bulle : Quitter, Appli, +5min. La ligne part vers le centre de l'écran
+     * de la bulle : Quitter, Menu, +5. La ligne part vers le centre de l'écran
      * si elle y tient en entier ; sinon on essaie l'horizontale / la verticale.
      */
     private fun layoutSubs(w: Int, h: Int) {
         val half = eS / 2.0
-        val step = (eS + dp(6f)).toDouble()
+        // Distance du centre de la bulle au centre de chaque sous-bouton
+        var edge = cS / 2.0
+        val dist = subs.indices.map { i ->
+            val d = edge + dp(6f) + subSize(i) / 2.0
+            edge = d + subSize(i) / 2.0
+            d
+        }
+        val full = dist.last()
         val base = atan2(h / 2.0 - cy, w / 2.0 - cx)
         val dirs = listOf(base, 0.0, PI / 2, PI, -PI / 2)
             .mapIndexed { i, a ->
@@ -603,33 +653,36 @@ class SleepTimerService : Service() {
             else if (u > 0) (size - half - pos) / u
             else (pos - half) / -u
 
-        var bestS = -1.0
+        var bestS = -1.0                              // 1.0 = espacement complet
         var bux = 0.0
         var buy = 0.0
         for ((a, _) in dirs) {
             val ux = cos(a)
             val uy = sin(a)
             val maxD = min(room(cx.toDouble(), ux, w), room(cy.toDouble(), uy, h))
-            val s = min(step, maxD / subs.size)
+            val s = min(1.0, maxD / full)
             if (s > bestS + 1e-6) { bestS = s; bux = ux; buy = uy }
-            if (s >= step) break
+            if (s >= 1.0) break
         }
         subs.forEachIndexed { i, v ->
             v.visibility = View.VISIBLE
-            v.translationX = (cx + bux * bestS * (i + 1) - half).toFloat()
-            v.translationY = (cy + buy * bestS * (i + 1) - half).toFloat()
+            val size = subSize(i)
+            val d = dist[i] * bestS
+            // On garde chaque sous-bouton entier à l'écran
+            v.translationX = (cx + bux * d - size / 2.0).toFloat().coerceIn(0f, (w - size).toFloat())
+            v.translationY = (cy + buy * d - size / 2.0).toFloat().coerceIn(0f, (h - size).toFloat())
         }
     }
 
     private fun updateTexts() {
-        val m = mins(remaining)
+        val m = mins(remaining - pending * 300)
         val s = SpannableString("$m\nmin")
         s.setSpan(
             RelativeSizeSpan(0.6f), m.toString().length, s.length,
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
         )
         bubble.text = s
-        bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        bubble.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
         updateAlpha()
     }
 
